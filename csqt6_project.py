@@ -19,8 +19,9 @@ from csorchestrator.toolbox.commands import test as run_tests
 from csorchestrator.toolbox.cscmake import BuildFolders
 
 QT = "6.12.0"
-VERSION = f"{QT}-cs.1-rc1"
-"""Of the release, its tag ``v<VERSION>``: Qt's, then our build level (a rebuild of the same Qt: the next one)."""
+VERSION = f"{QT}-cs.1"
+"""Of the release: Qt's, then our build level (a rebuild of the same Qt: the next one). Its tags, on one commit:
+``v<VERSION>-rc1`` builds and publishes a candidate, ``v<VERSION>`` publishes the last one as the final."""
 
 # The modules not built (their sources not even cloned): the ones licensed under the GPL only
 # (LicenseRef-Qt-Commercial OR GPL-3.0-only in their sources, no LGPL option; checked on Qt 6.11.3 and 6.12.0), so that

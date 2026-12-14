@@ -118,8 +118,9 @@ target.
 
 ### Version
 
-`QT` in [`csqt6_project.py`](csqt6_project.py) is the version of Qt, `VERSION` the release's. Pushing the tag of
-`VERSION` builds every variant and publishes the GitHub release of that tag.
+`QT` in [`csqt6_project.py`](csqt6_project.py) is the version of Qt, `VERSION` the release's. Pushing the
+tag `v<VERSION>-rc1` builds every variant and publishes a pre-release; `v<VERSION>`, on the same commit, builds nothing
+and publishes the files of the last candidate as the final release.
 
 Release tags: `vX.Y.Z-cs.N`, Qt X.Y.Z and our build level, from `-cs.1` for the first build; a rebuild of the same Qt
 with changes of ours (configure options, platforms, dependencies) is the next `N` (candidates `vX.Y.Z-cs.N-rcM`).

@@ -25,7 +25,7 @@ pre-commit run --all-files
 
 ## What to look at
 
-- **A new Qt**: `QT`, and `VERSION` back to `<Qt>-cs.1-rc1`; `version` of `pyproject.toml` is Qt's. Its new modules: one
+- **A new Qt**: `QT`, and `VERSION` back to `<Qt>-cs.1` (never `-rc`: the tag says it); `version` of `pyproject.toml` is Qt's. Its new modules: one
   licensed under the GPL only goes in `EXCLUDED_MODULES`. The minimum macOS (`CONFIGURE_ON`). The README's "Rebuilding
   Qt" has the same commands: keep it aligned.
 - **The same Qt, built otherwise**: the next `-cs.N`.

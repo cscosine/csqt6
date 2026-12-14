@@ -4,14 +4,41 @@ name: csqt6
 on:
   push:
     tags:
-      - v6.12.0-cs.1-rc1
+      - "v*"
   schedule:
     - cron: "50 19 * * 0"
   workflow_dispatch: {}
 permissions:
   contents: read
 jobs:
+  tag:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    outputs:
+      kind: "${{ steps.check.outputs.kind }}"
+      version: "${{ steps.check.outputs.version }}"
+    steps:
+      - name: Check the tag
+        id: check
+        shell: bash
+        env:
+          FINAL: v6.12.0-cs.1
+        run: |
+          kind=build
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" = "$FINAL" ]; then kind=final
+            elif [[ "${GITHUB_REF_NAME#"$FINAL"}" =~ ^-rc[1-9][0-9]*$ ]]; then kind=candidate
+            else
+              echo "::error::tag $GITHUB_REF_NAME: the project's version is ${FINAL#v}, its tags $FINAL-rc1, -rc2... and $FINAL"
+              exit 1
+            fi
+          fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
   build:
+    needs:
+      - tag
+    if: "needs.tag.outputs.kind != 'final'"
     name: "${{ matrix.variant }}"
     runs-on: "${{ matrix.runner }}"
     strategy:
@@ -193,10 +220,10 @@ jobs:
           python3 "$GITHUB_WORKSPACE/."/check_xcb_packages.py "$GITHUB_WORKSPACE/_csw/install/${{ matrix.variant }}/qt6" libice6 libsm6 libx11-xcb1 libxcb1 libxcb-cursor0 libxcb-glx0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0
       - name: Package qt6
         shell: bash
-        run: "csorchestrator-ci package --project csqt6 --version 6.12.0-cs.1-rc1 --repo qt6 --part ${{ matrix.variant }} --configurations release --install _csw/install/${{ matrix.variant }}/qt6 --out _csw/release/${{ matrix.variant }}/qt6 --package-version 6.12.0"
+        run: "csorchestrator-ci package --project csqt6 --version 6.12.0-cs.1 --repo qt6 --part ${{ matrix.variant }} --configurations release --install _csw/install/${{ matrix.variant }}/qt6 --out _csw/release/${{ matrix.variant }}/qt6 --package-version 6.12.0"
       - name: Write variant manifest
         shell: bash
-        run: "csorchestrator-ci record --where github --project csqt6 --version 6.12.0-cs.1-rc1 --variant ${{ matrix.variant }} --folder _csw/release/${{ matrix.variant }} --source qt6 v6.12.0 _csw/src/qt6"
+        run: "csorchestrator-ci record --where github --project csqt6 --version 6.12.0-cs.1 --variant ${{ matrix.variant }} --folder _csw/release/${{ matrix.variant }} --source qt6 v6.12.0 _csw/src/qt6"
       - name: "Upload artifact ${{ matrix.variant }}"
         uses: actions/upload-artifact@v7
         with:
@@ -223,13 +250,13 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: _csw/release
-      - name: Assemble release 6.12.0-cs.1-rc1 (check and merge)
+      - name: Assemble release 6.12.0-cs.1 (check and merge)
         shell: bash
         env:
           EXPECTED: |
             {
               "project": "csqt6",
-              "version": "6.12.0-cs.1-rc1",
+              "version": "6.12.0-cs.1",
               "providers": {},
               "packages": {
                 "qt6": {"kind": "binaries", "depends": [], "uses": [], "system": [{"apt": ["libice6", "libsm6", "libx11-xcb1", "libxcb1", "libxcb-cursor0", "libxcb-glx0", "libxcb-icccm4", "libxcb-image0", "libxcb-keysyms1", "libxcb-randr0", "libxcb-render0", "libxcb-render-util0", "libxcb-shape0", "libxcb-shm0", "libxcb-sync1", "libxcb-xfixes0", "libxcb-xkb1", "libxkbcommon-x11-0"]}]}
@@ -252,33 +279,69 @@ jobs:
                 "macos": "csv1-macos-macos15-arm64-generic-appleclang-default-ninja"
               }
             }
-        run: "csorchestrator-ci release --where github --parts _csw/release --out _csw/release/csqt6-6.12.0-cs.1-rc1 --expected \"$EXPECTED\""
-      - name: Upload artifact csqt6-6.12.0-cs.1-rc1
+        run: "csorchestrator-ci release --where github --parts _csw/release --out _csw/release/csqt6-6.12.0-cs.1 --expected \"$EXPECTED\""
+      - name: Upload artifact csqt6-6.12.0-cs.1
         uses: actions/upload-artifact@v7
         with:
-          name: csqt6-6.12.0-cs.1-rc1
-          path: _csw/release/csqt6-6.12.0-cs.1-rc1
+          name: csqt6-6.12.0-cs.1
+          path: _csw/release/csqt6-6.12.0-cs.1
           if-no-files-found: error
           compression-level: "0"
           overwrite: true
   publish:
-    name: Publish GitHub release
+    name: Publish the release candidate
     needs:
+      - tag
       - build
       - release
-    if: "github.ref == 'refs/tags/v6.12.0-cs.1-rc1'"
+    if: "needs.tag.outputs.kind == 'candidate'"
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download artifact csqt6-6.12.0-cs.1-rc1
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install csorchestrator (next)
+        shell: bash
+        run: "python -m pip install 'csorchestrator @ git+https://github.com/cscosine/csorchestrator.git@next'"
+      - name: Download artifact csqt6-6.12.0-cs.1
         uses: actions/download-artifact@v8
         with:
-          name: csqt6-6.12.0-cs.1-rc1
-          path: _csw/release/csqt6-6.12.0-cs.1-rc1
-      - name: Publish release v6.12.0-cs.1-rc1
+          name: csqt6-6.12.0-cs.1
+          path: _csw/release/csqt6-6.12.0-cs.1
+      - name: Name it as its tag
+        shell: bash
+        run: "csorchestrator-ci stamp --release _csw/release/csqt6-6.12.0-cs.1 --version '${{ needs.tag.outputs.version }}' --out _csw/release/candidate"
+      - name: Publish the GitHub release
         shell: bash
         env:
           GH_TOKEN: "${{ github.token }}"
           GH_REPO: "${{ github.repository }}"
-        run: "gh release create v6.12.0-cs.1-rc1 --verify-tag --title 'csqt6 6.12.0-cs.1-rc1' --notes '' --prerelease _csw/release/csqt6-6.12.0-cs.1-rc1/*"
+        run: "gh release create 'v${{ needs.tag.outputs.version }}' --verify-tag --title 'csqt6 ${{ needs.tag.outputs.version }}' --notes '' --prerelease _csw/release/candidate/*"
+  promote:
+    name: Promote the release candidate
+    needs:
+      - tag
+    if: "needs.tag.outputs.kind == 'final'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install csorchestrator (next)
+        shell: bash
+        run: "python -m pip install 'csorchestrator @ git+https://github.com/cscosine/csorchestrator.git@next'"
+      - name: Promote the last release candidate
+        shell: bash
+        run: "csorchestrator-ci promote --project csqt6 --version 6.12.0-cs.1 --repository '${{ github.server_url }}/${{ github.repository }}' --out _csw/release/csqt6-6.12.0-cs.1"
+      - name: Publish the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          GH_REPO: "${{ github.repository }}"
+        run: "gh release create v6.12.0-cs.1 --verify-tag --title 'csqt6 6.12.0-cs.1' --notes '' _csw/release/csqt6-6.12.0-cs.1/*"
