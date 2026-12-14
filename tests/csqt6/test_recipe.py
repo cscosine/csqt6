@@ -1,0 +1,44 @@
+"""What the recipe promises its consumers."""
+
+from csorchestrator.domain.package import Package
+from csorchestrator.domain.platform import Compiler, Host, most_compatible
+from csorchestrator.domain.release import is_prerelease
+from csorchestrator.toolbox import cscmake
+
+import csqt6_project as recipe
+
+
+def test_every_default_variant_of_a_consumer_has_a_qt() -> None:
+    """Of its own system; csorchestrator's most compatible variant, no mapping in the recipe."""
+    ours = [(v.name, v.platform) for v in recipe.variants() if v.platform is not None]
+    by_name = dict(ours)
+    for consumer in cscmake.default_variants():
+        assert consumer.platform is not None
+        found = most_compatible(ours, consumer.platform)
+        assert found is not None, consumer.name
+        taken = by_name[found[0]]
+        assert (taken.host, taken.os_version, taken.architecture) == (
+            consumer.platform.host,
+            consumer.platform.os_version,
+            consumer.platform.architecture,
+        )
+        assert taken.compiler in (Compiler.GCC, Compiler.MSVC, Compiler.APPLE_CLANG)
+
+
+def test_the_release() -> None:
+    made = recipe.create_recipe()
+    (published,) = made.published
+    assert (published.repo, published.package) == ("qt6", Package.BINARIES)
+    (need,) = published.system  # the build's own packages are not for the consumers
+    assert need.apt == recipe.PLUGIN_PACKAGES
+    assert recipe.VERSION.startswith(f"{recipe.QT}-cs.") and is_prerelease(recipe.VERSION) is ("-rc" in recipe.VERSION)
+
+
+def test_no_gpl_only_module_is_cloned_or_configured() -> None:
+    for variant in recipe.variants():
+        assert variant.platform is not None
+        words = [w for c in recipe.qt_commands(variant) for w in c.words]
+        subset = next(w for w in words if w.startswith("--module-subset="))
+        for module in recipe.EXCLUDED_MODULES:
+            assert f"-{module}" in subset.split(",") and words[words.index(module) - 1] == "-skip"
+        assert ("-no-feature-wayland-server" in words) is (variant.platform.host is Host.LINUX)

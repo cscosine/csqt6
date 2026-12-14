@@ -19,7 +19,7 @@ source .venv/bin/activate     # Windows: .\.venv\Scripts\Activate.ps1
 `setup.sh` creates `.venv`, installs the project with its development tools and csorchestrator, and installs the
 pre-commit hooks.
 
-csorchestrator: `setup.sh` installs the pinned version (v0.1.4). Another one:
+csorchestrator: `setup.sh` installs the pinned version (next). Another one:
 `./setup.sh --csorchestrator=<tag or branch>`; a local clone, editable: `./setup.sh --csorchestrator=../csorchestrator`
 (Windows: `.\setup.ps1 -CsOrchestrator <...>`).
 
@@ -88,23 +88,25 @@ Every day:
 
 ## Overview
 
-Building Qt 6 from source across multiple platforms (Linux and Windows) and architectures (`x64` and `arm64`) can be complex and error-prone. **csqt6** defines a declarative build and packaging recipe in Python using the `csorchestrator` framework.
+**csqt6** builds Qt 6 from source on Linux, macOS and Windows and releases it as a binary package, `qt6`. The recipe,
+[`csqt6_project.py`](csqt6_project.py), is written with csorchestrator 1.0; the GitHub workflow
+([`.github/workflows/csqt6.yml`](.github/workflows/csqt6.yml)) is generated from it.
 
-With this setup:
-- The build pipeline, dependencies, and configuration flags are defined in Python code.
-- Cross-platform CI workflows (e.g. [`.github/workflows/csqt6.yml`](.github/workflows/csqt6.yml)) are automatically generated.
-- Build artifacts, manifests, and release archives (`.tar.gz` bundles) are assembled consistently across environments.
+```bash
+csorchestrator --recipe csqt6_project.py describe         # what each step does
+csorchestrator --recipe csqt6_project.py generate github  # the workflow, after a change of the recipe
+```
+
+`csorchestrator --recipe csqt6_project.py run` builds Qt for this machine: hours, and tens of GB.
 
 ---
 
 ## Architecture & Build Pipeline
 
-The core build recipe is defined in [`csqt6_project.py`](csqt6_project.py) and executed across the matrix defined in [`utils/build_matrix.py`](utils/build_matrix.py).
-
 ### Excluded Qt modules
 
-Every module licensed under the GPL only (no LGPL option) is neither cloned nor built (`QT_EXCLUDED_MODULES` in
-[`utils/scripts.py`](utils/scripts.py)), so the archives contain only LGPL / BSD libraries: Qt Charts, Data
+Every module licensed under the GPL only (no LGPL option) is neither cloned nor built (`EXCLUDED_MODULES` in
+[`csqt6_project.py`](csqt6_project.py)), so the archives contain only LGPL / BSD libraries: Qt Charts, Data
 Visualization, Graphs, Quick 3D, Quick 3D Physics, Quick Timeline, Quick Effect Maker, Lottie, Virtual Keyboard, Network
 Authorization, CoAP, MQTT, HTTP Server, Canvas Painter, the translations, and the Wayland compositor
 (`-no-feature-wayland-server`; the Wayland client remains). Qt WebEngine and Qt PDF are no longer part of the Qt release
@@ -114,66 +116,58 @@ on the consumer.
 macOS: the binaries run from macOS 14.4 (the minimum of Qt 6.12); a consumer of Qt sets at least this deployment
 target.
 
-### Version Alignment
+### Version
 
-The project version (`6.12.0`, tracking the Qt release being built) is defined as a single source of truth in [`csqt6/csorchestrator_config.py`](csqt6/csorchestrator_config.py) (`CSQT6_PROJECT_NAME` / `CSQT6_PROJECT_VERSION`), imported by [`csqt6_project.py`](csqt6_project.py) and mirrored in [`pyproject.toml`](pyproject.toml) — keep the two aligned when moving to another Qt version.
+`QT` in [`csqt6_project.py`](csqt6_project.py) is the version of Qt, `VERSION` the release's. Pushing the tag of
+`VERSION` builds every variant and publishes the GitHub release of that tag.
 
-Release tags: `vX.Y.Z-cs.N`, Qt X.Y.Z and our build level, from `-cs.1` for the first build; a rebuild of the same Qt with changes of ours (configure options, platforms, dependencies) is the next `N` (candidates `vX.Y.Z-cs.N-rcM`). `v6.12.0`, without a level, predates the rule; the project version stays `X.Y.Z`, the level of ours is in the tag only. A consumer pins the tag (`release_tag="v6.12.0-cs.1"`, `project_version="6.12.0"`).
+Release tags: `vX.Y.Z-cs.N`, Qt X.Y.Z and our build level, from `-cs.1` for the first build; a rebuild of the same Qt
+with changes of ours (configure options, platforms, dependencies) is the next `N` (candidates `vX.Y.Z-cs.N-rcM`).
+`v6.12.0`, without a level, predates the rule. A consumer names the version in its recipe
+(`p.provider("csqt6", version="6.12.0-cs.1")`).
 
-### Execution Phases
+### What a run does
 
-1. **Repo Update**:
-   - Performs a shallow clone (`depth=1`) of `qt/qt5.git` at tag `v6.12.0` into `_csw/qt6`.
-2. **Install Requirements (Linux-Ubuntu)**:
-   - Cleans disk space on CI runners to ensure sufficient storage for large Qt builds.
-   - Installs system packages required for Qt 6 GUI, Wayland, X11/XCB, and font rendering (see [`utils/apt_packages_list.py`](utils/apt_packages_list.py)).
-3. **Configure & Build (Linux-Ubuntu)**:
-   - Runs `./init-repository --module-subset=default,-<module>...` inside the cloned Qt directory, without the excluded
-     modules (`QT_EXCLUDED_MODULES` in [`utils/scripts.py`](utils/scripts.py)).
-   - Configures Qt with `-no-pch -skip <module>... -no-feature-sql-mysql -no-feature-sql-psql -release
-     -no-feature-wayland-server -prefix <INSTALL_FOLDER>`.
+1. **System packages** (Ubuntu): `BUILD_PACKAGES`, for the build, and `PLUGIN_PACKAGES`. A local run stops here with the
+   command to install what is missing; a runner installs it.
+2. **Checkout** of `qt/qt5.git` at the tag of Qt, its last commit, into `<workspace>/src/qt6`.
+3. **Build**: `init-repository` without the excluded modules, `configure` (one configuration, release), `cmake --build`,
+   `cmake --install` into `<workspace>/install/<variant>/qt6`; on Linux then the check of `PLUGIN_PACKAGES`.
+4. **Release**: the package of each variant, then the manifest of all.
 
-   - Compiles and installs Qt via `cmake --build .` and `cmake --install .`.
-4. **Configure & Build (Windows)**:
-   - Configures the MSVC developer environment using `setup-msvc-dev@v4`.
-   - Verifies compiler versions (`vswhere.exe` and `cl.exe`).
-   - Runs `init-repository.bat`.
-   - Prepares a Python virtual environment with `html5lib`.
-   - Configures and compiles Qt with MSVC and Ninja.
-5. **Artifacts & Release Bundling**:
-   - Packages build outputs into tarball archives.
-   - Generates `.csOrchestratorManifest` metadata and release bundles (`csqt6-6.12.0-bundle.tar.gz`).
+The workspace is `_csw/`, locally and on GitHub. A runner first frees disk space.
 
-### Library Dependencies
+### System packages of the consumers
 
-Qt 6 is a **self-contained, single-source** build: the `qt6` repository has no compile/link-time dependencies on other csorchestrator-managed libraries, so `LIBRARY_DEPENDENCIES` in [`csqt6/csorchestrator_config.py`](csqt6/csorchestrator_config.py) is intentionally empty.
+Qt's plugins are loaded at run time: nothing links them, so nothing says what they need. `PLUGIN_PACKAGES` is what the
+xcb plugin (the windows of a GUI application on Linux) needs beside what every GUI program of Qt does; it is in the
+manifest of the release, and csorchestrator installs it for the projects that take `qt6`.
+[`check_xcb_packages.py`](check_xcb_packages.py) compares it with the plugin just built: a package missing from the list
+fails the build.
 
-Downstream projects can consume a csqt6 GitHub release via the `auto_install_csorchestrator_managed_libraries()` helper in the same module: it downloads the release manifest, the `.tar.gz` bundle, and the requested libraries into `base_libs_dir` with minimal boilerplate (transitive dependency auto-fill is wired in via `LIBRARY_DEPENDENCIES` for future use).
+An application that ships another plugin with needs of its own (the ODBC driver: `libodbc2`) says them in its recipe
+(`.system(apt=[...])`). The machines that run an application need what its `system-requirements.txt` says, written by
+csCMake from what the application ships.
 
 ---
 
 ## Supported Build Matrix
 
-The target execution matrix is configured in [`utils/build_matrix.py`](utils/build_matrix.py):
+`variants()` in [`csqt6_project.py`](csqt6_project.py):
 
 | OS | Version | Architecture | Compiler | Generator |
 |---|---|---|---|---|
-| **Linux** | Ubuntu 22.04 | `x64` | GCC (default) | Ninja |
-| **Linux** | Ubuntu 22.04 | `arm64` | GCC (default) | Ninja |
-| **Linux** | Ubuntu 24.04 | `x64` | GCC (default) | Ninja |
-| **Linux** | Ubuntu 24.04 | `arm64` | GCC (default) | Ninja |
-| **Linux** | Ubuntu 26.04 | `x64` | GCC (default) | Ninja |
-| **Linux** | Ubuntu 26.04 | `arm64` | GCC (default) | Ninja |
+| **Linux** | Ubuntu 22.04, 24.04, 26.04 | `x64`, `arm64` | GCC (default) | Ninja |
 | **Windows** | Windows 10 | `x64` | MSVC 2022 (v17) | Ninja |
-| **macOS** | macOS 15 | `arm64` | Apple Clang (Xcode) | Ninja |
-| **macOS** | macOS 26 | `arm64` | Apple Clang (Xcode) | Ninja |
+| **macOS** | macOS 15, 26 | `arm64` | Apple Clang (Xcode) | Ninja |
 
-Toolchain mappings for each platform are provided in [`csqt6/csorchestrator_config.py`](csqt6/csorchestrator_config.py).
+A consumer takes the build of its system whatever its generator: clang GCC's, clang-cl and MSVC 2026 the one of MSVC
+2022 (csorchestrator's most compatible variant).
 
 ## Rebuilding Qt
 
 The archives of the releases are Qt built **unmodified** from the official sources, with the options below
-([`utils/scripts.py`](utils/scripts.py)). To build the same Qt by hand, e.g. a modified Qt to replace the one of an
+([`csqt6_project.py`](csqt6_project.py)). To build the same Qt by hand, e.g. a modified Qt to replace the one of an
 application (the LGPL allows it, see below):
 
 1. **Source**: Qt 6.12.0, the tag `v6.12.0` of `qt5.git` (<https://code.qt.io/qt/qt5.git>, mirrored at
@@ -190,7 +184,7 @@ application (the LGPL allows it, see below):
    below leave the excluded ones out.
 
 2. **Configure**, in an empty build folder, with the compiler of the platform: Linux, the GCC of the Ubuntu release
-   (x64 or arm64; the packages of [`utils/apt_packages_list.py`](utils/apt_packages_list.py)); Windows, MSVC 2022 x64
+   (x64 or arm64; the packages `BUILD_PACKAGES` of the recipe); Windows, MSVC 2022 x64
    (an *x64 Native Tools* prompt, Python with `html5lib`); macOS, the Apple Clang of Xcode (arm64). Ninja and CMake
    on the `PATH`:
 
@@ -234,59 +228,10 @@ csImgTracker `licenses/`, generated from the SBOM).
 
 ---
 
-## Repository Structure
+## Agent skill
 
-```
-csqt6/
-├── .claude/skills/
-│   └── csqt6-orchestrator-recipe/  # Agent skill for auditing recipes & re-generating workflows
-├── csqt6_project.py                          # Main orchestrator pipeline recipe (source of truth)
-├── pyproject.toml                  # Project packaging, Ruff, MyPy, and Pytest configuration
-├── setup.sh / setup.ps1            # Environment bootstrap scripts (Linux / Windows)
-├── open-code.sh / open-code.ps1    # Helper scripts to launch VS Code inside the virtualenv
-├── .pre-commit-config.yaml         # Pre-commit checks (Ruff, MyPy, Actionlint)
-├── csqt6/
-│   └── csorchestrator_config.py    # Toolchain and compiler mapping logic (included in release)
-├── utils/
-│   ├── build_matrix.py             # OS, architecture, and generator matrix definitions
-│   ├── scripts.py                  # Bash and PowerShell script templates for build phases
-│   └── apt_packages_list.py        # System package dependencies for Ubuntu
-├── csorchestratorsdk/portable/     # [Autogenerated / Vendored] Standalone SDK synced from csorchestrator
-├── tests/
-│   └── csqt6/                      # Unit tests for configuration mappings
-└── .github/workflows/
-    └── csqt6.yml                     # [Autogenerated] GitHub Actions CI workflow (emitted by csqt6_project.py)
-```
-
-### Generated files (csqt6)
-
-Besides the recipe, the generated workflow depends on the files in `utils/`: regenerate it after changing them. A
-local run clones the Qt sources into `_csw/qt6`. The full list of generated files: *Getting started* above.
-
-## Agent Skills
-
-This repository includes a project-specific agent skill under [`.claude/skills/`](.claude/skills/), where Claude Code finds it:
-
-* [**`csqt6-orchestrator-recipe`**](.claude/skills/csqt6-orchestrator-recipe/SKILL.md): Guides AI coding assistants in auditing recipe consistency (checking that extra files exist, verifying version alignment, and validating script imports), re-generating the GitHub Actions workflow (`./csqt6_project.py generate-github-workflow`), and running pre-commit quality checks.
-
-### How to Use the Skill
-
-* **Automatic Activation (Natural Language)**: Claude Code loads the skills of `.claude/skills/` and follows this one when given relevant prompts, such as:
-  * *"Audit the csqt6_project recipe consistency"*
-  * *"Update Qt version to v6.11.2 and re-generate the workflow"*
-  * *"Add a new build target to the matrix and update CI"*
-* **Explicit Invocation**: Prompt the assistant directly:
-  * *"Use the `csqt6-orchestrator-recipe` skill to audit the build recipe"*
-  * Or use the slash command `/csqt6-orchestrator-recipe`
-* **Human Developer Runbook (Standard Operating Procedure / SOP)**: For manual work without an AI assistant, [`.claude/skills/csqt6-orchestrator-recipe/SKILL.md`](.claude/skills/csqt6-orchestrator-recipe/SKILL.md) serves as a concise checklist for extra files, version alignment, and workflow re-generation commands.
-
----
-
-## TODO & Future Ideas
-
-- [ ] **Compiler Caching (`ccache` on Linux / `sccache` on Windows)**:
-  - Integrate compiler caching into CI via GitHub Actions caching (`actions/cache`).
-  - *Mechanism & Trade-offs*: Even though CI runners start from scratch, `actions/cache` restores cached object files at the start of the job, allowing `ccache` to skip recompiling unchanged translation units. This can significantly speed up iterative runs on `main` and `dev` branches, though it must be monitored against GitHub's **10 GB repository cache quota** due to the size of Qt 6 builds.
+[`csqt6-orchestrator-recipe`](.claude/skills/csqt6-orchestrator-recipe/SKILL.md): how to change the recipe, for Claude
+Code and for people.
 
 ---
 

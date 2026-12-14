@@ -1,282 +1,185 @@
 #!/usr/bin/env python3
-import sys
-from collections.abc import Sequence
-from pathlib import Path
-from textwrap import dedent
+"""Qt 6 (the LGPL modules) on csorchestrator 1.0, built for every platform with Qt's own configure, one configuration
+(release), released as the package ``qt6``.
 
-from csorchestrator.application.cli.cli import orchestrator_main_with_default_run
-from csorchestrator.application.factory.factory import OptionalOrchestratorWithReport
-from csorchestrator.application.recipes.checkout_build import checkout_repos, create_and_upload_artifacts
-from csorchestrator.application.recipes.create_orchestrator import (
-    create_default_execution_matrix,
-    create_default_orchestrator,
-)
-from csorchestrator.domain.context.context_os_architecture import OS, UBUNTU_STRING_PREFIX
-from csorchestrator.domain.orchestrator.workflow_config import Cron, DayOfWeek
-from csorchestrator.foundation.core.report import Report
-from csorchestrator.foundation.git.resolve_url import RepoUrlParts
-from csorchestrator.frontend.github_workflow_translation.github_workflow_matrix_constants import (
-    MatrixOsArchCompilerGeneratorGithubConstants,
-)
-from csorchestrator.frontend.local_execution.step_utils import (
-    StepExecuteOnlyOn,
-    StepExecuteOnlyOncePerMatrix,
-    StepSkipExecutionOnLocal,
-)
-from csorchestrator.frontend.step.step_custom_command import (
-    StepBashScriptCommand,
-    StepInstallAptPackages,
-    StepWinPSCommand,
-)
-from csorchestrator.frontend.step.step_get_repository import StepGetRepositoryExtraDepthOne, StepGetRepositoryGitHub
-from csorchestrator.frontend.step.step_github_action import StepAddGitHubAction
-from csorchestrator.portable.package_version import PackageVersion
+    csorchestrator --recipe csqt6_project.py describe
+    csorchestrator --recipe csqt6_project.py generate github
+"""
 
-from utils.apt_packages_list import get_apt_packages_list
-from utils.build_matrix import populate_build_matrix
-from utils.scripts import (
-    LINUX_CONFIGURE_ARGS,
-    MACOS_CONFIGURE_CMAKE_ARGS,
-    WORKSPACE_DIR,
-    build_linux_script,
-    build_windows_script,
-    configure_repo_script_linux,
-    configure_repo_script_windows,
-    free_disk_script,
-    free_disk_script_macos,
-    init_repo_script_linux,
-    init_repo_script_windows,
-    show_msvc_version_script,
+from csorchestrator.api.project import Project, standard_profiles
+from csorchestrator.api.recipe import Recipe
+from csorchestrator.backends.github_workflow import FromGit, Triggers
+from csorchestrator.domain.command_build import BuildCommand
+from csorchestrator.domain.package import Use
+from csorchestrator.domain.platform import Architecture, Compiler, CompilerVersion, Generator, Host, OsVersion
+from csorchestrator.domain.scope import Variant
+from csorchestrator.toolbox import cscmake
+from csorchestrator.toolbox.commands import Commands, build, configure, install, prepare
+from csorchestrator.toolbox.commands import test as run_tests
+from csorchestrator.toolbox.cscmake import BuildFolders
+
+QT = "6.12.0"
+VERSION = f"{QT}-cs.1-rc1"
+"""Of the release, its tag ``v<VERSION>``: Qt's, then our build level (a rebuild of the same Qt: the next one)."""
+
+# The modules not built (their sources not even cloned): the ones licensed under the GPL only
+# (LicenseRef-Qt-Commercial OR GPL-3.0-only in their sources, no LGPL option; checked on Qt 6.11.3 and 6.12.0), so that
+# every archive is LGPL / BSD and a consumer never links a GPL-only Qt library. (Qt WebEngine and Qt PDF are released
+# apart since Qt 6.12.)
+# The commercial-only Qt products (Qt for MCUs, Safe Renderer, Insight, ...) are not in qt5.git: nothing to exclude.
+# Kept although GPL: the tools with the Qt GPL exception (designer, qmllint/qmlls, qsb, ...): their use and their
+# output do not put the GPL on the consumer.
+EXCLUDED_MODULES = (
+    "qtcharts",
+    "qtdatavis3d",
+    "qtgraphs",
+    "qtquick3d",
+    "qtquick3dphysics",
+    "qtquicktimeline",
+    "qtquickeffectmaker",
+    "qtlottie",
+    "qtvirtualkeyboard",
+    "qtnetworkauth",
+    "qtcoap",
+    "qtmqtt",
+    "qthttpserver",
+    "qtcanvaspainter",
+    "qttranslations",
 )
 
+# -skip: also at configure, in case a dependency brought one of them in at init-repository.
+# -no-feature-sql-mysql, -no-feature-sql-psql: the drivers would link the client libraries the runner happens to have
+# (libmysqlclient, libpq), not installed by the build nor by the consumers. SQLite (built in) and ODBC (Windows) remain.
+CONFIGURE = (
+    "-no-pch",
+    *(word for module in EXCLUDED_MODULES for word in ("-skip", module)),
+    "-no-feature-sql-mysql",
+    "-no-feature-sql-psql",
+    "-release",
+    "-prefix",
+    "{install}",
+)
+CONFIGURE_ON = {
+    # no Wayland compositor (Qt Wayland Compositor, GPL only; the Wayland client and its plugins remain)
+    Host.LINUX: ("-no-feature-wayland-server",),
+    # the oldest macOS the binaries run on, the minimum of Qt 6.12 (QT_SUPPORTED_MIN_MACOS_VERSION); explicit, so that
+    # it does not follow the macOS of the build machine. A consumer of Qt sets at least this value.
+    Host.MACOS: ("--", "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.4"),
+    Host.WINDOWS: (),
+}
 
-def create_orchestrator() -> OptionalOrchestratorWithReport:
-    report = Report()
+BUILD_PACKAGES = (
+    "libfontconfig1-dev",
+    "libfreetype-dev",
+    "libgtk-3-dev",
+    "libx11-dev",
+    "libx11-xcb-dev",
+    "libxcb-cursor-dev",
+    "libxcb-glx0-dev",
+    "libxcb-icccm4-dev",
+    "libxcb-image0-dev",
+    "libxcb-keysyms1-dev",
+    "libxcb-randr0-dev",
+    "libxcb-render-util0-dev",
+    "libxcb-shape0-dev",
+    "libxcb-shm0-dev",
+    "libxcb-sync-dev",
+    "libxcb-util-dev",
+    "libxcb-xfixes0-dev",
+    "libxcb-xkb-dev",
+    "libxcb1-dev",
+    "libxext-dev",
+    "libxfixes-dev",
+    "libxi-dev",
+    "libxkbcommon-dev",
+    "libxkbcommon-x11-dev",
+    "libopenjp2-7",
+    "libxss-dev",
+    "libudev-dev",
+    "libwayland-dev",
+    "libnss3-dev",
+    "gperf",
+    "doxygen",
+    "python3-html5lib",
+)
 
-    base_target_dir = Path(WORKSPACE_DIR)
-    base_install_dir = base_target_dir / Path("install")
+# what the xcb plugin (the windows of a GUI application on Linux) needs at run time and nothing links: the consumers
+# install them with the package, so that their deployments (csCMake resolves the plugins when it makes one) and the
+# programs they run find them. Complete for the plugin: check_xcb_packages.py, on the Qt just built. Another plugin an
+# application ships (e.g. the ODBC driver): that application's recipe says its packages.
+PLUGIN_PACKAGES = (
+    "libice6",
+    "libsm6",
+    "libx11-xcb1",
+    "libxcb1",
+    "libxcb-cursor0",
+    "libxcb-glx0",
+    "libxcb-icccm4",
+    "libxcb-image0",
+    "libxcb-keysyms1",
+    "libxcb-randr0",
+    "libxcb-render0",
+    "libxcb-render-util0",
+    "libxcb-shape0",
+    "libxcb-shm0",
+    "libxcb-sync1",
+    "libxcb-xfixes0",
+    "libxcb-xkb1",
+    "libxkbcommon-x11-0",
+)
 
-    o = create_default_orchestrator(
-        name="csqt6",
-        # staggered weekly run (UTC), one project at a time in the build-train order (no shared runners)
-        schedule=Cron.weekly(DayOfWeek.SUN, hour=19, minute=50),
-        version="6.12.0",
-        base_install_dir=base_install_dir,
-        populate_default_matrix=False,
-        additional_files_list=[Path("csqt6_config.py")],
+
+def variants() -> tuple[Variant, ...]:
+    """One per system: a consumer takes the one of its system whatever its generator, gcc's for clang, MSVC 2022's for
+    clang-cl and MSVC 2026 (csorchestrator's most compatible variant)."""
+    linux = tuple(
+        cscmake.variant(Host.LINUX, version, architecture, Compiler.GCC, Generator.NINJA)
+        for version in (OsVersion.UBUNTU_22_04, OsVersion.UBUNTU_24_04, OsVersion.UBUNTU_26_04)
+        for architecture in (Architecture.X64, Architecture.ARM64)
+    )
+    windows = cscmake.variant(
+        Host.WINDOWS,
+        OsVersion.WINDOWS_10,
+        Architecture.X64,
+        Compiler.MSVC,
+        Generator.NINJA,
+        compiler_version=CompilerVersion.MSVC_2022,
+    )
+    macos = tuple(
+        cscmake.variant(Host.MACOS, version, Architecture.ARM64, Compiler.APPLE_CLANG, Generator.NINJA)
+        for version in (OsVersion.MACOS_15, OsVersion.MACOS_26)
+    )
+    return (*linux, windows, *macos)
+
+
+def qt_commands(variant: Variant) -> tuple[BuildCommand, ...]:
+    assert variant.platform is not None
+    host = variant.platform.host
+    script = ".bat" if host is Host.WINDOWS else ""
+    modules = ",".join(("default", *(f"-{module}" for module in EXCLUDED_MODULES)))
+    check_packages = run_tests("python3", "{project}/check_xcb_packages.py", "{install}", *PLUGIN_PACKAGES)
+    return (
+        prepare(f"{{source}}/init-repository{script}", f"--module-subset={modules}"),
+        configure(f"{{source}}/configure{script}", *CONFIGURE, *CONFIGURE_ON[host]),
+        build("cmake", "--build", "."),
+        install("cmake", "--install", "."),
+        *((check_packages,) if host is Host.LINUX else ()),
     )
 
-    o.execution_matrix = create_default_execution_matrix(populate_build_matrix())
 
-    repo_name = "qt6"
-
-    checkout_repos(
-        orchestrator=o,
-        base_target_dir=base_target_dir,
-        checkout_phase_name="Repos Self checkout Update",
+def create_recipe() -> Recipe:
+    p = Project("csqt6", variants=variants(), git="https://github.com/cscosine", depth=1, version=VERSION)
+    (
+        p.repo("qt6", ref=f"v{QT}", url="https://github.com/qt/qt5.git")
+        .build(Commands(qt_commands, folders=BuildFolders.SHORT))  # short: the path length limit of Windows
+        .system(apt=BUILD_PACKAGES, use=Use.BUILD_ONLY)
+        .system(apt=PLUGIN_PACKAGES)
+        .publish(version=QT)
     )
-
-    p = o.create_phase("Repo Update")
-    p.add_step(
-        StepGetRepositoryGitHub(
-            name=repo_name,
-            description=f"Clone or pull-ff {repo_name}",
-            target_directory=(base_target_dir / repo_name).as_posix(),
-            repo_url_parts=RepoUrlParts(
-                repo_base_url=StepGetRepositoryGitHub.GITHUB_BASE_URL_SSH,
-                repo_org="qt",
-                repo_name="qt5" + ".git",
-            ),
-            repo_ref="v" + o.version,
-        )
-        .add_extra(
-            StepGetRepositoryExtraDepthOne(
-                on_local_checkout=True,  # shallow copy, huge repo
-                on_github_action_checkout=True,
-            )
-        )
-        .add_extra(StepExecuteOnlyOncePerMatrix())
+    return p.recipe(
+        profiles=standard_profiles(),
+        # a push builds nothing here (hours): the weekly run, on demand, and the tag of the release
+        triggers=Triggers(schedule="50 19 * * 0"),
+        csorchestrator=FromGit("next"),
+        free_disk_space=True,
     )
-
-    # ----------------- LINUX -----------------
-
-    p = o.create_phase("Install Requirements (Linux-Ubuntu)")
-    p.add_step(
-        StepInstallAptPackages(
-            name="install apt packages",
-            description="install apt packages if not already installed in the system",
-            packages=get_apt_packages_list(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOncePerMatrix())
-        .add_extra(StepExecuteOnlyOn(os=OS.LINUX, version_starts_with=UBUNTU_STRING_PREFIX))
-    )
-
-    p.add_step(
-        StepBashScriptCommand(
-            name="Free disk space (Linux-Ubuntu)",
-            description="Free disk space by removing unnecessary packages and directories",
-            cmd=dedent(free_disk_script).strip().splitlines(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOn(os=OS.LINUX, version_starts_with=UBUNTU_STRING_PREFIX))
-        .add_extra(StepSkipExecutionOnLocal())
-    )
-
-    p = o.create_phase("Configure-Build-Test-Install (Linux-Ubuntu)")
-    p.add_step(
-        StepBashScriptCommand(
-            name="init repo (Linux-Ubuntu)",
-            description="init repo",
-            cmd=dedent(init_repo_script_linux(repo_name)).strip().splitlines(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOncePerMatrix())
-        .add_extra(StepExecuteOnlyOn(os=OS.LINUX, version_starts_with=UBUNTU_STRING_PREFIX))
-    )
-
-    p.add_step(
-        StepBashScriptCommand(
-            name="Configure (Linux-Ubuntu)",
-            description="configure repo",
-            cmd=dedent(configure_repo_script_linux(repo_name, LINUX_CONFIGURE_ARGS)).strip().splitlines(),
-        ).add_extra(StepExecuteOnlyOn(os=OS.LINUX, version_starts_with=UBUNTU_STRING_PREFIX))
-    )
-
-    p.add_step(
-        StepBashScriptCommand(
-            name="Build (Linux-Ubuntu)",
-            description="build and install repo",
-            cmd=dedent(build_linux_script(repo_name)).strip().splitlines(),
-        ).add_extra(StepExecuteOnlyOn(os=OS.LINUX, version_starts_with=UBUNTU_STRING_PREFIX))
-    )
-
-    # ----------------- MACOS -----------------
-    # the Linux bash scripts (init, configure, build) work as they are on macOS
-    p = o.create_phase("Configure-Build-Test-Install (macOS)")
-    p.add_step(
-        StepBashScriptCommand(
-            name="Free disk space (macOS)",
-            description="Free disk space by removing the Android SDK, the other Xcode versions and the simulators",
-            cmd=dedent(free_disk_script_macos).strip().splitlines(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOn(os=OS.MACOS))
-        .add_extra(StepSkipExecutionOnLocal())
-    )
-
-    p.add_step(
-        StepBashScriptCommand(
-            name="init repo (macOS)",
-            description="init repo",
-            cmd=dedent(init_repo_script_linux(repo_name)).strip().splitlines(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOncePerMatrix())
-        .add_extra(StepExecuteOnlyOn(os=OS.MACOS))
-    )
-
-    p.add_step(
-        StepBashScriptCommand(
-            name="Configure (macOS)",
-            description="configure repo",
-            cmd=dedent(configure_repo_script_linux(repo_name, MACOS_CONFIGURE_CMAKE_ARGS)).strip().splitlines(),
-        ).add_extra(StepExecuteOnlyOn(os=OS.MACOS))
-    )
-
-    p.add_step(
-        StepBashScriptCommand(
-            name="Build (macOS)",
-            description="build and install repo",
-            cmd=dedent(build_linux_script(repo_name)).strip().splitlines(),
-        ).add_extra(StepExecuteOnlyOn(os=OS.MACOS))
-    )
-
-    # ----------------- WINDOWS -----------------
-    p = o.create_phase("Configure-Build-Test-Install (Windows)")
-
-    p.add_step(
-        StepAddGitHubAction(
-            name="Setup MSVC",
-            description="setup MSVC environment",
-            uses="TheMrMilchmann/setup-msvc-dev@v4",
-            with_list={"arch": f"{MatrixOsArchCompilerGeneratorGithubConstants.MATRIX_ARCHITECTURE_EMBRACED}"},
-        ).add_extra(
-            StepExecuteOnlyOn(
-                os=OS.WINDOWS,
-            )
-        )
-    )
-
-    p.add_step(
-        StepWinPSCommand(
-            name="Show MSVC Version (Windows)",
-            description="show msvc version",
-            cmd=dedent(show_msvc_version_script).strip().splitlines(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOncePerMatrix())
-        .add_extra(
-            StepExecuteOnlyOn(
-                os=OS.WINDOWS,
-            )
-        )
-    )
-
-    p.add_step(
-        StepWinPSCommand(
-            name="init repo (Windows)",
-            description="init repo",
-            cmd=dedent(init_repo_script_windows(repo_name)).strip().splitlines(),
-            dry_run=False,
-        )
-        .add_extra(StepExecuteOnlyOncePerMatrix())
-        .add_extra(
-            StepExecuteOnlyOn(
-                os=OS.WINDOWS,
-            )
-        )
-    )
-
-    p.add_step(
-        StepWinPSCommand(
-            name="Configure (Windows)",
-            description="configure repo",
-            cmd=dedent(configure_repo_script_windows(repo_name)).strip().splitlines(),
-            dry_run=False,
-        ).add_extra(
-            StepExecuteOnlyOn(
-                os=OS.WINDOWS,
-            )
-        )
-    )
-
-    p.add_step(
-        StepWinPSCommand(
-            name="Build (Windows)",
-            description="build and install repo",
-            cmd=dedent(build_windows_script(repo_name)).strip().splitlines(),
-            dry_run=False,
-        ).add_extra(
-            StepExecuteOnlyOn(
-                os=OS.WINDOWS,
-            )
-        )
-    )
-
-    create_and_upload_artifacts(
-        orchestrator=o,
-        base_install_dir=base_install_dir,
-        repos_version_list=[PackageVersion(repo_name, o.version)],
-    )
-
-    return OptionalOrchestratorWithReport.create_result_and_report(o, report)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    script_path = str(Path(__file__).resolve())
-    return orchestrator_main_with_default_run(script_path, argv)
-
-
-if __name__ == "__main__":
-    sys.exit(main())
