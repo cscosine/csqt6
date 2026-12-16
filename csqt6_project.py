@@ -2,21 +2,28 @@
 """Qt 6 (the LGPL modules) on csorchestrator 1.0, built for every platform with Qt's own configure, one configuration
 (release), released as the package ``qt6``.
 
-    csorchestrator --recipe csqt6_project.py describe
-    csorchestrator --recipe csqt6_project.py generate github
+    csorchestrator describe
+    csorchestrator generate github
 """
 
-from csorchestrator.api.project import Project, standard_profiles
-from csorchestrator.api.recipe import Recipe
-from csorchestrator.backends.github_workflow import FromGit, Triggers
-from csorchestrator.domain.command_build import BuildCommand
-from csorchestrator.domain.package import Use
-from csorchestrator.domain.platform import Architecture, Compiler, CompilerVersion, Generator, Host, OsVersion
-from csorchestrator.domain.scope import Variant
-from csorchestrator.toolbox import cscmake
-from csorchestrator.toolbox.commands import Commands, build, configure, install, prepare
-from csorchestrator.toolbox.commands import test as run_tests
-from csorchestrator.toolbox.cscmake import BuildFolders
+from csorchestrator.api import (
+    Architecture,
+    BuildCommand,
+    BuildFolders,
+    Commands,
+    Compiler,
+    CompilerVersion,
+    Generator,
+    Host,
+    OsVersion,
+    Project,
+    Recipe,
+    Triggers,
+    Use,
+    Variant,
+    commands,
+    cscmake,
+)
 
 QT = "6.12.0"
 VERSION = f"{QT}-cs.1"
@@ -158,12 +165,12 @@ def qt_commands(variant: Variant) -> tuple[BuildCommand, ...]:
     host = variant.platform.host
     script = ".bat" if host is Host.WINDOWS else ""
     modules = ",".join(("default", *(f"-{module}" for module in EXCLUDED_MODULES)))
-    check_packages = run_tests("python3", "{project}/check_xcb_packages.py", "{install}", *PLUGIN_PACKAGES)
+    check_packages = commands.test("python3", "{project}/check_xcb_packages.py", "{install}", *PLUGIN_PACKAGES)
     return (
-        prepare(f"{{source}}/init-repository{script}", f"--module-subset={modules}"),
-        configure(f"{{source}}/configure{script}", *CONFIGURE, *CONFIGURE_ON[host]),
-        build("cmake", "--build", "."),
-        install("cmake", "--install", "."),
+        commands.prepare(f"{{source}}/init-repository{script}", f"--module-subset={modules}"),
+        commands.configure(f"{{source}}/configure{script}", *CONFIGURE, *CONFIGURE_ON[host]),
+        commands.build("cmake", "--build", "."),
+        commands.install("cmake", "--install", "."),
         *((check_packages,) if host is Host.LINUX else ()),
     )
 
@@ -178,9 +185,7 @@ def create_recipe() -> Recipe:
         .publish(version=QT)
     )
     return p.recipe(
-        profiles=standard_profiles(),
         # a push builds nothing here (hours): the weekly run, on demand, and the tag of the release
         triggers=Triggers(schedule="50 19 * * 0"),
-        csorchestrator=FromGit("next"),
         free_disk_space=True,
     )
