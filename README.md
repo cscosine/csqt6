@@ -95,25 +95,26 @@ and publishes the files of the last candidate as the final release.
 Release tags: `vX.Y.Z-cs.N`, Qt X.Y.Z and our build level, from `-cs.1` for the first build; a rebuild of the same Qt
 with changes of ours (configure options, platforms, dependencies) is the next `N` (candidates `vX.Y.Z-cs.N-rcM`).
 `v6.12.0`, without a level, predates the rule. A consumer names the version in its recipe
-(`p.provider("csqt6", version="6.12.0-cs.1")`).
+(`p.provider("csqt6", version="6.12.0-cs.2")`).
 
 ### What a run does
 
-1. **System packages** (Ubuntu): `BUILD_PACKAGES`, for the build, and `PLUGIN_PACKAGES`. A local run stops here with the
+1. **System packages** (Ubuntu): `BUILD_PACKAGES`, for the build, and `RUNTIME_PACKAGES`. A local run stops here with the
    command to install what is missing; a runner installs it.
 2. **Checkout** of `qt/qt5.git` at the tag of Qt, its last commit, into `<workspace>/src/qt6`.
 3. **Build**: `init-repository` without the excluded modules, `configure` (one configuration, release), `cmake --build`,
-   `cmake --install` into `<workspace>/install/<variant>/qt6`; on Linux then the check of `PLUGIN_PACKAGES`.
+   `cmake --install` into `<workspace>/install/<variant>/qt6`; on Linux then the check of `RUNTIME_PACKAGES`.
 4. **Release**: the package of each variant, then the manifest of all.
 
 The workspace is `_csw/`, locally and on GitHub. A runner first frees disk space.
 
 ### System packages of the consumers
 
-Qt's plugins are loaded at run time: nothing links them, so nothing says what they need. `PLUGIN_PACKAGES` is what the
-xcb plugin (the windows of a GUI application on Linux) needs beside what every GUI program of Qt does; it is in the
-manifest of the release, and csorchestrator installs it for the projects that take `qt6`.
-[`check_xcb_packages.py`](check_xcb_packages.py) compares it with the plugin just built: a package missing from the list
+`RUNTIME_PACKAGES` (and `RUNTIME_PACKAGES_OF`, the ones with another name on each Ubuntu) is what a project needs to
+build a GUI application with this Qt and to run it: the packages of Qt's own programs (`moc`, `uic`, ...), of the
+libraries of every GUI program, and of the xcb plugin (the windows on Linux; loaded at run time, nothing links it). They
+are in the manifest of the release: csorchestrator asks for them in the projects that take `qt6`, and installs them on a
+runner. [`check_packages.py`](check_packages.py) compares them with the Qt just built: a package missing from the list
 fails the build.
 
 An application that ships another plugin with needs of its own (the ODBC driver: `libodbc2`) says them in its recipe

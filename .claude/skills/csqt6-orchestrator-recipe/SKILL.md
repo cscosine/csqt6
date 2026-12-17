@@ -29,7 +29,8 @@ pre-commit run --all-files
   licensed under the GPL only goes in `EXCLUDED_MODULES`. The minimum macOS (`CONFIGURE_ON`). The README's "Rebuilding
   Qt" has the same commands: keep it aligned.
 - **The same Qt, built otherwise**: the next `-cs.N`.
-- **System packages**: `BUILD_PACKAGES` are the build's; `PLUGIN_PACKAGES` go to the consumers, and
-  `check_xcb_packages.py` fails the Linux builds when the xcb plugin needs one more: add the ones it names. The packages
+- **System packages**: `BUILD_PACKAGES` are the build's; `RUNTIME_PACKAGES` and `RUNTIME_PACKAGES_OF` go to the consumers, and
+  `check_packages.py` fails the Linux builds when Qt's programs, its base libraries or the xcb plugin need one more: add
+  the ones it names. The packages
   of any other plugin are said by the application that ships it.
 - **A platform**: `variants()`; the tests check that every default variant of a consumer finds a Qt.

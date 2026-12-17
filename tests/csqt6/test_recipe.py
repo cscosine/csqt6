@@ -29,9 +29,15 @@ def test_the_release() -> None:
     made = recipe.create_recipe()
     (published,) = made.published
     assert (published.repo, published.package) == ("qt6", Package.BINARIES)
-    (need,) = published.system  # the build's own packages are not for the consumers
-    assert need.apt == recipe.PLUGIN_PACKAGES
+    common, *of_each = published.system  # the build's own packages are not for the consumers
+    assert common.apt == recipe.RUNTIME_PACKAGES
+    assert [need.apt for need in of_each] == list(recipe.RUNTIME_PACKAGES_OF.values())
     assert recipe.VERSION.startswith(f"{recipe.QT}-cs.") and is_prerelease(recipe.VERSION) is ("-rc" in recipe.VERSION)
+
+
+def test_every_ubuntu_says_its_own_packages() -> None:
+    ubuntus = {v.platform.os_version for v in recipe.variants() if v.platform and v.platform.host is Host.LINUX}
+    assert recipe.RUNTIME_PACKAGES_OF.keys() == ubuntus
 
 
 def test_no_gpl_only_module_is_cloned_or_configured() -> None:

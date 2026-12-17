@@ -15,6 +15,7 @@ from csorchestrator.api import (
     CompilerVersion,
     Generator,
     Host,
+    On,
     OsVersion,
     Project,
     Recipe,
@@ -26,7 +27,7 @@ from csorchestrator.api import (
 )
 
 QT = "6.12.0"
-VERSION = f"{QT}-cs.1"
+VERSION = f"{QT}-cs.2"
 """Of the release: Qt's, then our build level (a rebuild of the same Qt: the next one). Its tags, on one commit:
 ``v<VERSION>-rc1`` builds and publishes a candidate, ``v<VERSION>`` publishes the last one as the final."""
 
@@ -111,13 +112,22 @@ BUILD_PACKAGES = (
     "python3-html5lib",
 )
 
-# what the xcb plugin (the windows of a GUI application on Linux) needs at run time and nothing links: the consumers
-# install them with the package, so that their deployments (csCMake resolves the plugins when it makes one) and the
-# programs they run find them. Complete for the plugin: check_xcb_packages.py, on the Qt just built. Another plugin an
-# application ships (e.g. the ODBC driver): that application's recipe says its packages.
-PLUGIN_PACKAGES = (
+# what a consumer needs of Ubuntu to build a GUI application with this Qt and to run it: what Qt's own programs (moc,
+# uic, ...), Qt6Core, Qt6Gui and Qt6DBus link, and the xcb plugin (the windows of an application on Linux), which
+# nothing links. The consumers install them with the package. Complete for these: check_packages.py, on the Qt just
+# built. Another plugin an application ships (e.g. the ODBC driver): that application's recipe says its packages.
+RUNTIME_PACKAGES = (
+    "libdbus-1-3",
+    "libegl1",
+    "libfontconfig1",
+    "libfreetype6",
+    "libglx0",
+    "libharfbuzz0b",
     "libice6",
+    "libopengl0",
+    "libpcre2-16-0",
     "libsm6",
+    "libx11-6",
     "libx11-xcb1",
     "libxcb1",
     "libxcb-cursor0",
@@ -134,7 +144,16 @@ PLUGIN_PACKAGES = (
     "libxcb-xfixes0",
     "libxcb-xkb1",
     "libxkbcommon-x11-0",
+    "libxkbcommon0",
+    "libzstd1",
+    "zlib1g",
 )
+RUNTIME_PACKAGES_OF = {
+    OsVersion.UBUNTU_22_04: ("libglib2.0-0", "libicu70", "libpng16-16"),
+    OsVersion.UBUNTU_24_04: ("libglib2.0-0t64", "libicu74", "libpng16-16t64"),
+    OsVersion.UBUNTU_26_04: ("libglib2.0-0t64", "libicu78", "libpng16-16t64"),
+}
+"""The ones with a name of their own on each Ubuntu."""
 
 
 def variants() -> tuple[Variant, ...]:
@@ -165,7 +184,8 @@ def qt_commands(variant: Variant) -> tuple[BuildCommand, ...]:
     host = variant.platform.host
     script = ".bat" if host is Host.WINDOWS else ""
     modules = ",".join(("default", *(f"-{module}" for module in EXCLUDED_MODULES)))
-    check_packages = commands.test("python3", "{project}/check_xcb_packages.py", "{install}", *PLUGIN_PACKAGES)
+    said = (*RUNTIME_PACKAGES, *RUNTIME_PACKAGES_OF.get(variant.platform.os_version, ()))
+    check_packages = commands.test("python3", "{project}/check_packages.py", "{install}", *said)
     return (
         commands.prepare(f"{{source}}/init-repository{script}", f"--module-subset={modules}"),
         commands.configure(f"{{source}}/configure{script}", *CONFIGURE, *CONFIGURE_ON[host]),
@@ -177,13 +197,15 @@ def qt_commands(variant: Variant) -> tuple[BuildCommand, ...]:
 
 def create_recipe() -> Recipe:
     p = Project("csqt6", variants=variants(), git="https://github.com/cscosine", depth=1, version=VERSION)
-    (
+    qt = (
         p.repo("qt6", ref=f"v{QT}", url="https://github.com/qt/qt5.git")
         .build(Commands(qt_commands, folders=BuildFolders.SHORT))  # short: the path length limit of Windows
         .system(apt=BUILD_PACKAGES, use=Use.BUILD_ONLY)
-        .system(apt=PLUGIN_PACKAGES)
+        .system(apt=RUNTIME_PACKAGES)
         .publish(version=QT)
     )
+    for ubuntu, packages in RUNTIME_PACKAGES_OF.items():
+        qt.system(apt=packages, when=On(os_version=ubuntu))
     return p.recipe(
         # a push builds nothing here (hours): the weekly run, on demand, and the tag of the release
         triggers=Triggers(schedule="50 19 * * 0"),

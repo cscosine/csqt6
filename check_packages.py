@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The Ubuntu packages Qt's xcb plugin needs, against the ones the recipe says (``PLUGIN_PACKAGES``): a new Qt that
-needs another one fails its build, not a consumer's.
+"""The Ubuntu packages this Qt needs of a consumer that builds a GUI application with it and runs it, against the ones
+the recipe says (``RUNTIME_PACKAGES``, ``RUNTIME_PACKAGES_OF``): a new Qt that needs another one fails its build, not a
+consumer's.
 
-    python3 check_xcb_packages.py <install folder of Qt> <package>...
+    python3 check_packages.py <install folder of Qt> <package>...
 
-What the libraries of every GUI program (Qt6Gui and the ones below it) need too is left out: not the plugin's.
+Looked at: Qt's own programs (moc, uic, ...), the libraries of every GUI program and the xcb plugin. Not: the other
+modules and plugins.
 """
 
 import re
@@ -13,8 +15,12 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+PROGRAMS = ("bin/*", "libexec/*")
+LIBRARIES = ("lib/libQt6Core.so.6", "lib/libQt6Gui.so.6", "lib/libQt6DBus.so.6")
 XCB = ("lib/libQt6XcbQpa.so.6", "plugins/platforms/libqxcb.so", "plugins/xcbglintegrations/*.so")
-EVERY_PROGRAM = ("lib/libQt6Core.so.6", "lib/libQt6Gui.so.6", "lib/libQt6DBus.so.6")
+ALWAYS = {"libc6", "libgcc-s1", "libstdc++6"}
+"""With every compiler: nobody says them."""
+ELF = b"\x7fELF"
 
 
 def _said(*command: str) -> str:
@@ -42,10 +48,18 @@ def package_of(library: Path) -> str:
     raise SystemExit(f"{library}: of no Debian package")
 
 
+def is_binary(file: Path) -> bool:
+    """Not a folder nor a script (``bin/`` has some)."""
+    if not file.is_file():
+        return False
+    with file.open("rb") as content:
+        return content.read(len(ELF)) == ELF
+
+
 def packages(install: Path, patterns: Iterable[str]) -> set[str]:
     found: set[str] = set()
     for pattern in patterns:
-        files = sorted(install.glob(pattern))
+        files = [file for file in sorted(install.glob(pattern)) if is_binary(file)]
         if not files:
             raise SystemExit(f"no {pattern} in {install}")
         found |= {package_of(library) for file in files for library in needed(file).values()}
@@ -54,13 +68,13 @@ def packages(install: Path, patterns: Iterable[str]) -> set[str]:
 
 def main(argv: list[str]) -> int:
     install, said = Path(argv[0]), set(argv[1:])
-    wanted = packages(install, XCB) - packages(install, EVERY_PROGRAM)
-    print(f"the xcb plugin needs: {' '.join(sorted(wanted))}")
+    wanted = packages(install, (*PROGRAMS, *LIBRARIES, *XCB)) - ALWAYS
+    print(f"Qt needs: {' '.join(sorted(wanted))}")
     for name in sorted(said - wanted):
         print(f"said and not needed: {name}")
     missing = sorted(wanted - said)
     if missing:
-        print(f"not said in PLUGIN_PACKAGES of csqt6_project.py: {' '.join(missing)}", file=sys.stderr)
+        print(f"not said in RUNTIME_PACKAGES of csqt6_project.py: {' '.join(missing)}", file=sys.stderr)
     return 1 if missing else 0
 
 
