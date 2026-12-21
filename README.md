@@ -1,0 +1,225 @@
+# csqt6
+
+Qt 6 (LGPL modules) built for every platform
+
+Automated cross-platform build system and CI pipeline recipe for **Qt 6** (targeting **v6.12.0**), powered by [**csorchestrator**](https://github.com/cscosine/csorchestrator).
+
+---
+
+<!-- cs-template:begin (this block is owned by cs-project-template: do not edit; the rest of the file is the project's) -->
+## Getting started
+
+Requires Python 3.11 or newer, Git and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+```bash
+./setup.sh                    # Windows: .\setup.ps1
+source .venv/bin/activate     # Windows: .\.venv\Scripts\Activate.ps1
+```
+
+`setup.sh` creates `.venv`, installs the project with its development tools and csorchestrator, and installs the
+pre-commit hooks. It installs with uv, which is faster than pip and keeps each package once on the disk for all the
+projects. Without uv: `./setup.sh --pip` (Windows: `.\setup.ps1 -Pip`).
+
+Another csorchestrator than the pinned one: `./setup.sh --csorchestrator=<tag, branch or folder of a local clone>`
+(Windows: `.\setup.ps1 -CsOrchestrator <...>`).
+
+The recipe, `csqt6_project.py`, says what is built and released. The GitHub workflow is generated from it, by a
+pre-commit hook at every commit.
+
+```bash
+csorchestrator run            # builds it here
+csorchestrator gui            # the same from a window
+```
+
+For everything else (part of a build, work on a library, change the recipe, make a release) refer to the csorchestrator
+[documentation](https://cscosine.github.io/csorchestrator/) and [README](https://github.com/cscosine/csorchestrator#readme).
+
+Checks and tests:
+
+```bash
+pre-commit run --all-files
+pytest                        # --run-all: every test, as CI; --run=<marker>: an opt-in group (tests/conftest.py)
+```
+
+The shared files (setup, checks, CI, agent rules) come from
+[cs-project-template](https://github.com/cscosine/cs-project-template); to bring them to its latest version, on a
+branch: `copier update --defaults`.
+
+## Working in VS Code
+
+```bash
+./open-code.sh [filter]       # Windows: .\open-code.ps1 [filter]
+```
+
+It opens VS Code on a build made by `csorchestrator run`; the filter, a part of its name (`gcc`),
+chooses among several. For the first time in a window, the tests and the debugger refer to
+[Working in VS Code](https://github.com/cscosine/cs-project-template/blob/main/docs/vscode.md).
+<!-- cs-template:end -->
+
+## Overview
+
+**csqt6** builds Qt 6 from source on Linux, macOS and Windows and releases it as a binary package, `qt6`. The recipe,
+[`csqt6_project.py`](csqt6_project.py), is written with csorchestrator 1.0; the GitHub workflow
+([`.github/workflows/csqt6.yml`](.github/workflows/csqt6.yml)) is generated from it.
+
+```bash
+csorchestrator --recipe csqt6_project.py describe         # what each step does
+csorchestrator --recipe csqt6_project.py generate github  # the workflow, after a change of the recipe
+```
+
+`csorchestrator --recipe csqt6_project.py run` builds Qt for this machine: hours, and tens of GB.
+
+---
+
+## Architecture & Build Pipeline
+
+### Excluded Qt modules
+
+Every module licensed under the GPL only (no LGPL option) is neither cloned nor built (`EXCLUDED_MODULES` in
+[`csqt6_project.py`](csqt6_project.py)), so the archives contain only LGPL / BSD libraries: Qt Charts, Data
+Visualization, Graphs, Quick 3D, Quick 3D Physics, Quick Timeline, Quick Effect Maker, Lottie, Virtual Keyboard, Network
+Authorization, CoAP, MQTT, HTTP Server, Canvas Painter, the translations, and the Wayland compositor
+(`-no-feature-wayland-server`; the Wayland client remains). Qt WebEngine and Qt PDF are no longer part of the Qt release
+since 6.12. The tools under the Qt GPL exception (Designer, qmllint, qsb, ...) remain: using them does not put the GPL
+on the consumer.
+
+macOS: the binaries run from macOS 14.4 (the minimum of Qt 6.12); a consumer of Qt sets at least this deployment
+target.
+
+### Version
+
+`QT` in [`csqt6_project.py`](csqt6_project.py) is the version of Qt, `VERSION` the release's. Pushing the
+tag `v<VERSION>-rc1` builds every variant and publishes a pre-release; `v<VERSION>`, on the same commit, builds nothing
+and publishes the files of the last candidate as the final release.
+
+Release tags: `vX.Y.Z-cs.N`, Qt X.Y.Z and our build level, from `-cs.1` for the first build; a rebuild of the same Qt
+with changes of ours (configure options, platforms, dependencies) is the next `N` (candidates `vX.Y.Z-cs.N-rcM`). A consumer names the version in its recipe
+(`p.provider("csqt6", version="6.12.0-cs.1")`).
+
+### What a run does
+
+1. **System packages** (Ubuntu): `BUILD_PACKAGES`, for the build, and `RUNTIME_PACKAGES`. A local run stops here with the
+   command to install what is missing; a runner installs it.
+2. **Checkout** of `qt/qt5.git` at the tag of Qt, its last commit, into `<workspace>/src/qt6`.
+3. **Build**: `init-repository` without the excluded modules, `configure` (one configuration, release), `cmake --build`,
+   `cmake --install` into `<workspace>/install/<variant>/qt6`.
+4. **Sample**: in every variant, [`sample/`](sample/) is built and started on clean machines ([below](#the-sample)).
+5. **Release**: the package of each variant, then the manifest of all.
+
+The workspace is `_csw/`, locally and on GitHub. A runner first frees disk space.
+
+### System packages of the consumers
+
+`RUNTIME_PACKAGES` (and `RUNTIME_PACKAGES_OF`, the ones with another name on each Ubuntu) is what a project needs to
+build a GUI application with this Qt and to run it: the packages of Qt's own programs (`moc`, `uic`, ...), of its
+libraries, of the plugins for the windows (xcb, Wayland) and the images (JPEG, TIFF), loaded at run time, and the headers
+of OpenGL. They are in the manifest of the release: csorchestrator asks for them in the projects that take `qt6`, and
+installs them on a runner. A package missing from the list fails the build of the sample.
+
+An application that ships another plugin with needs of its own (the ODBC driver: `libodbc2`) says them in its recipe
+(`.system(apt=[...])`). The machines that run an application need what its `install-system-packages.sh` installs, written
+by csCMake from what the application ships.
+
+### The sample
+
+[`sample/`](sample/) is a window with what this Qt promises: Widgets, OpenGL, SVG, SQLite, Network, JPEG and TIFF images.
+It is a csCMake project of its own, built alone on a clean machine (the system, the compiler, CMake, Ninja) with the Qt
+just made and the packages it declares, then started on another one: Ubuntu and Windows in a container, macOS without
+Homebrew. What it does not use is built and released, not tried. Here: `csorchestrator run -p smoke`, after a `run`.
+
+The plugin of Qt OPC UA has no encryption (`-no-feature-open62541-security`): it would need an OpenSSL that the consumers
+do not have.
+
+---
+
+## Supported Build Matrix
+
+`variants()` in [`csqt6_project.py`](csqt6_project.py):
+
+| OS | Version | Architecture | Compiler | Generator |
+|---|---|---|---|---|
+| **Linux** | Ubuntu 22.04, 24.04, 26.04 | `x64`, `arm64` | GCC (default) | Ninja |
+| **Windows** | Windows 10 | `x64` | MSVC 2022 (v17) | Ninja |
+| **macOS** | macOS 15, 26 | `arm64` | Apple Clang (Xcode) | Ninja |
+
+A consumer takes the build of its system whatever its generator: clang GCC's, clang-cl and MSVC 2026 the one of MSVC
+2022 (csorchestrator's most compatible variant).
+
+## Rebuilding Qt
+
+The archives of the releases are Qt built **unmodified** from the official sources, with the options below
+([`csqt6_project.py`](csqt6_project.py)). To build the same Qt by hand, e.g. a modified Qt to replace the one of an
+application (the LGPL allows it, see below):
+
+1. **Source**: Qt 6.12.0, the tag `v6.12.0` of `qt5.git` (<https://code.qt.io/qt/qt5.git>, mirrored at
+   <https://github.com/qt/qt5>), without the GPL-only modules ([Excluded Qt modules](#excluded-qt-modules)):
+
+   ```bash
+   git clone --branch v6.12.0 --depth 1 https://github.com/qt/qt5.git qt6
+   cd qt6
+   ./init-repository --module-subset=default,-qtcharts,-qtdatavis3d,-qtgraphs,-qtquick3d,-qtquick3dphysics,-qtquicktimeline,-qtquickeffectmaker,-qtlottie,-qtvirtualkeyboard,-qtnetworkauth,-qtcoap,-qtmqtt,-qthttpserver,-qtcanvaspainter,-qttranslations
+   ```
+
+   (On Windows `init-repository.bat`.) The source archive `qt-everywhere-src-6.12.0` of
+   <https://download.qt.io/official_releases/qt/6.12/6.12.0/> is the same code, with every module: the `-skip` options
+   below leave the excluded ones out.
+
+2. **Configure**, in an empty build folder, with the compiler of the platform: Linux, the GCC of the Ubuntu release
+   (x64 or arm64; the packages `BUILD_PACKAGES` of the recipe); Windows, MSVC 2022 x64
+   (an *x64 Native Tools* prompt, Python with `html5lib`); macOS, the Apple Clang of Xcode (arm64). Ninja and CMake
+   on the `PATH`:
+
+   ```bash
+   <qt6>/configure -no-pch -skip qtcharts -skip qtdatavis3d -skip qtgraphs -skip qtquick3d -skip qtquick3dphysics -skip qtquicktimeline -skip qtquickeffectmaker -skip qtlottie -skip qtvirtualkeyboard -skip qtnetworkauth -skip qtcoap -skip qtmqtt -skip qthttpserver -skip qtcanvaspainter -skip qttranslations -no-feature-sql-mysql -no-feature-sql-psql -no-feature-open62541-security -release -prefix <install folder> <platform options>
+   ```
+
+   (On Windows `configure.bat`.) The platform options: Linux `-no-feature-wayland-server` (the Wayland compositor is
+   GPL only; the Wayland client remains); macOS `-- -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4`; Windows none. On Linux x64
+   also `-- -DCMAKE_C_FLAGS=-march=x86-64 -DCMAKE_CXX_FLAGS=-march=x86-64`, last: for every x86-64 processor, whatever
+   the default of the GCC (the one of Ubuntu 26.04 from the `amd64v3` packages builds for AVX2). Qt still chooses its
+   AVX2 code (drawing, strings) at run time, on the processors that have it.
+
+3. **Build and install**: `cmake --build .` then `cmake --install .`; `<install folder>` is then the same layout as the
+   archives (`lib/`, `plugins/`, `bin/`, `sbom/`, ...).
+
+`./csqt6_project.py` runs the whole recipe for the current platform (see
+[Running the Orchestrator Locally](#running-the-orchestrator-locally)).
+
+### Replacing Qt in an application
+
+An application that ships Qt as shared libraries (e.g. a deployment made by csCMake `cs_deployment`) can run with
+another build of Qt in place of its own, which the LGPL v3 of Qt allows:
+
+- Qt **6.x, the same or a later release** than the one the application was built with (Qt keeps binary compatibility
+  within Qt 6), built for the same platform (the compiler ABI of the table above, the architecture, an Ubuntu release
+  not newer than the one of the application).
+- **Every** Qt library and plugin of the application, from the same Qt build: the plugins must match the libraries.
+- Copy them over the ones of the application: Linux `lib/libQt6*.so.6*` and `plugins/`; Windows `Qt6*.dll` and the
+  plugin folders (`platforms/`, `styles/`, ...) next to the executable; macOS the frameworks of `lib/` and `plugins/`,
+  then sign the application again (e.g. ad hoc: `codesign --force --deep --sign - <application folder>`).
+
+The README of the application says which libraries and plugins it ships (e.g.
+[csImgTracker](https://github.com/cscosine/csImgTracker#replacing-the-qt-libraries)).
+
+### Licenses of the archives
+
+The libraries and plugins of the archives are under the LGPL v3 (or the GPL v2/v3, or the commercial license of The Qt
+Company), the GPL-only modules being excluded; the tools under the GPL with the Qt GPL exception. The third-party code
+inside Qt, with its licenses and copyrights, is listed in the SBOM of every archive (`sbom/<repository>-6.12.0.spdx`,
+SPDX); it differs per platform (on Windows and macOS Qt bundles HarfBuzz, FreeType, libpng, PCRE2, ...; on Linux it
+uses the libraries of the system). An application shipping Qt ships these notices and the license texts (e.g.
+csImgTracker `licenses/`, generated from the SBOM).
+
+---
+
+## Agent skill
+
+[`csqt6-orchestrator-recipe`](.claude/skills/csqt6-orchestrator-recipe/SKILL.md): how to change the recipe, for Claude
+Code and for people.
+
+---
+
+## License
+
+The scripts of this repository are licensed under the [MIT License](LICENSE). The Qt they build keeps its own
+licenses: see [Licenses of the archives](#licenses-of-the-archives).
