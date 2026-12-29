@@ -30,7 +30,7 @@ from csorchestrator.api import (
 )
 
 QT = "6.12.0"
-VERSION = f"{QT}-cs.1"
+VERSION = f"{QT}-cs.2"
 """Of the release: Qt's, then our build level (a rebuild of the same Qt: the next one). Its tags, on one commit:
 ``v<VERSION>-rc1`` builds and publishes a candidate, ``v<VERSION>`` publishes the last one as the final."""
 
